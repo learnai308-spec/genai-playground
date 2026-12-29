@@ -27,7 +27,7 @@ pdf_path = "sample_data/test.pdf"
 from google.colab import userdata
 GOOGLE_API_KEY = userdata.get('GOOGLE_API_KEY')
 
-pdf_path = "sample_date/test.pdf"
+pdf_path = "sample_data/test.pdf"
 from langchain_community.document_loaders import PyPDFLoader
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langchain_google_genai import (
@@ -82,45 +82,81 @@ llm = ChatGoogleGenerativeAI(
 print("PDF question-answering system is ready!")
 
 def ask_pdf(question):
-    # Retrieve relevant PDF sections
+    # 1. Retrieve relevant PDF chunks
     relevant_docs = retriever.invoke(question)
 
-    context = "\n\n".join(
-        doc.page_content for doc in relevant_docs
-    )
+    # 2. Handle cases where no documents are retrieved
+    if not relevant_docs:
+        print("I could not find relevant information in the PDF.")
+        return
 
-    prompt = f"""
-    Answer the question using only the PDF context below.
-    If the answer is not present, say you could not find it.
+    # 3. Add page numbers to each retrieved chunk
+    context_parts = []
 
-    PDF context:
-    {context}
+    for doc in relevant_docs:
+        page_number = doc.metadata.get("page")
 
-    Question:
-    {question}
-    """
+        if page_number is not None:
+            page_number += 1  # Convert zero-based to human-readable
+            page_label = f"[Page {page_number}]"
+        else:
+            page_label = "[Page unknown]"
 
-    response = llm.invoke(prompt)
-
-        # Extract only the text
-    if isinstance(response.content, str):
-        answer = response.content
-    else:
-        answer = "".join(
-            block["text"]
-            for block in response.content
-            if block.get("type") == "text"
+        context_parts.append(
+            f"{page_label}\n{doc.page_content}"
         )
 
+    context = "\n\n".join(context_parts)
+
+        # 4. Create a more specific prompt
+    prompt = f"""
+You are a helpful PDF question-answering assistant.
+
+Rules:
+1. Answer using only the provided PDF context.
+2. Do not invent facts or use outside knowledge.
+3. If the context does not contain enough information,
+   clearly say: "I could not find the answer in this PDF."
+4. When possible, cite supporting pages using [Page N].
+5. Keep the answer clear and relevant to the question.
+
+PDF CONTEXT:
+{context}
+
+QUESTION:
+{question}
+
+ANSWER:
+"""
+
+    # 5. Ask Gemini
+    response = llm.invoke(prompt)
+
+    # 6. Extract only the answer text
+    if isinstance(response.content, str):
+        answer = response.content
+    elif isinstance(response.content, list):
+        answer = "".join(
+            block.get("text", "")
+            for block in response.content
+            if isinstance(block, dict)
+            and block.get("type") == "text"
+        )
+    else:
+        answer = str(response.content)
+
+    print("Answer:\n")
     print(answer)
 
+    # 7. Display unique source pages
     pages = sorted({
         doc.metadata["page"] + 1
         for doc in relevant_docs
-        if "page" in doc.metadata
+        if doc.metadata.get("page") is not None
     })
 
-    print("\nSource pages:", pages)
+    if pages:
+        print("\nRetrieved source pages:", pages)
 
-ask_pdf("How does non-artifcial,human intelligence work?")
+ask_pdf("How does non-artifcial human intelligence work in a single line?")
 
